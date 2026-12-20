@@ -28,6 +28,8 @@ use embassy_net::udp::UdpSocket;
 use embassy_net::wire::IpAddr;
 use embassy_rp::adc;
 use embassy_rp::gpio::Pull;
+use embassy_net::tcp::{TcpListener, TcpSocket};
+use embedded_io_async::Write;
 
 const RACE_DAY: u64 = 21018;
 static DAYS: AtomicU32 = AtomicU32::new(8888);
@@ -159,7 +161,10 @@ async fn main(spawner: Spawner) {
     log::info!("waiting for DHCP...");
     iface.wait_config_up().await;
     log::info!("Network is running!");
+    let ip = iface.ip_addrs();
+    log::info!("ip: {:?}", ip);
     spawner.spawn(unwrap!(time(stack, leds)));
+    spawner.spawn(unwrap!(serve_webpage(stack)));
 }
 
 const DIGIT_SEGMENTS: [u8; 10] = [
@@ -267,6 +272,77 @@ async fn time(stack: embassy_net::Stack<'static>, mut leds: [Output<'static>; 3]
             Err(_) => {
                 log::info!("Time request timed out!");
                 Timer::after_secs(5).await;
+            }
+        }
+    }
+}
+
+#[embassy_executor::task]
+async fn serve_webpage(stack: embassy_net::Stack<'static>) {
+    let mut rx_buffer = [0; 4096];
+    let mut tx_buffer = [0; 4096];
+    let mut buf = [0; 4096];
+    let mut listener = unwrap!(TcpListener::new(stack));
+    unwrap!(listener.listen(80));
+    loop {
+        log::info!("Listening on TCP:80...");
+        let token = match listener.accept().await {
+            Ok(token) => token,
+            Err(e) => {
+                log::warn!("accept error: {:?}", e);
+                continue;
+            }
+        };
+        let mut socket = unwrap!(TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer));
+        socket.set_timeout(Some(Duration::from_secs(10)));
+        if let Err(e) = socket.accept(token).await {
+            log::warn!("accept error: {:?}", e);
+            continue;
+        }
+        log::info!("Received connection from {:?}", socket.remote_addr());
+        loop {
+            let _n = match socket.read(&mut buf).await {
+                Ok(0) => {
+                    log::warn!("read EOF");
+                    break;
+                }
+                Ok(n) => {
+                    match str::from_utf8(&buf[..n]) {
+                        Ok(s) => {
+                            log::info!("\n{s}\n");
+                        }
+                        Err(e) => {
+                            log::warn!("write error: {:?}", e);
+                        }
+                    }
+                },
+                Err(e) => {
+                    log::warn!("read error: {:?}", e);
+                    break;
+                }
+            };
+            let header_buffer = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6483\r\n\r\n";
+            let html_file = include_bytes!("../web/index.html");
+            match socket.write_all(header_buffer).await {
+                Ok(()) => {}
+                Err(e) => {
+                    log::warn!("write error: {:?}", e);
+                    break;
+                }
+            }
+            match socket.write_all(html_file).await {
+                Ok(()) => {}
+                Err(e) => {
+                    log::warn!("write error: {:?}", e);
+                    break;
+                }
+            }
+            match socket.flush().await {
+                Ok(()) => {socket.close()}
+                Err(e) => {
+                    log::warn!("write error: {:?}", e);
+                    break;
+                }
             }
         }
     }
