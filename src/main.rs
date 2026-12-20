@@ -31,8 +31,9 @@ use embassy_rp::gpio::Pull;
 use embassy_net::tcp::{TcpListener, TcpSocket};
 use embedded_io_async::Write;
 
-const RACE_DAY: u64 = 21018;
+const RACE_DAY: u64 = 99999;
 static DAYS: AtomicU32 = AtomicU32::new(8888);
+static TODAY: AtomicU32 = AtomicU32::new(8888);
 
 mod secrets;
 use secrets::{WIFI_NETWORK, WIFI_PASSWORD};
@@ -183,7 +184,6 @@ const DIGIT_SEGMENTS: [u8; 10] = [
 #[embassy_executor::task]
 async fn multiplex(mut segs: [Output<'static>; 7], mut digits: [Output<'static>; 4], mut adc: adc::Adc<'static, embassy_rp::mode::Async>, mut pot: adc::Channel<'static>) {
     loop {
-        // let delay = Duration::from_millis(2);
         // split into respective digits
         let mut val: u32 = DAYS.load(Ordering::Relaxed);
         if val > 9999 {
@@ -197,13 +197,10 @@ async fn multiplex(mut segs: [Output<'static>; 7], mut digits: [Output<'static>;
         let d3b = DIGIT_SEGMENTS[d3 as usize];
         let d4 = (val / 1) % 10;
         let d4b = DIGIT_SEGMENTS[d4 as usize];
-
         let d: [u8; 4] = [d1b, d2b, d3b, d4b];
-
         for b in 0..4 {
             digits[b].set_drive_strength(embassy_rp::gpio::Drive::_12mA);
         }
-
         for a in 0..4 {
             // digit 1
             digits[a].set_low();
@@ -244,6 +241,7 @@ async fn time(stack: embassy_net::Stack<'static>, mut leds: [Output<'static>; 3]
                 // data processing (yay my favourite)
                 let local_secs = unix + 28800;
                 let days = local_secs / 86400;
+                TODAY.store(days as u32, Ordering::Relaxed);
                 log::info!("{days}");
                 let days_until_race = RACE_DAY.saturating_sub(days);
                 log::info!("{days_until_race}");
@@ -310,6 +308,44 @@ async fn serve_webpage(stack: embassy_net::Stack<'static>) {
                     match str::from_utf8(&buf[..n]) {
                         Ok(s) => {
                             log::info!("\n{s}\n");
+                            if let Some((_, after_start)) = s.split_once("date=") {
+                                if let Some((middle, _)) = after_start.split_once("\n") {
+                                    if let Some((split, _)) = middle.split_once(" HTTP/1.1") {
+                                        log::info!("{}", split);
+                                        let mut iterator = split.split("-");
+                                        match iterator.next() {
+                                            Some(day) => {
+                                                match iterator.next() {
+                                                    Some(month) => {
+                                                        match iterator.next() {
+                                                            Some(year) => {
+                                                                let days_until = days_from_civil(year.parse::<i64>().unwrap(), month.parse().unwrap(), day.parse().unwrap());
+                                                                log::info!("days_until = {days_until}");
+                                                                let days_until_race = days_until - TODAY.load(Ordering::Relaxed) as i64;
+                                                                DAYS.store(days_until_race as u32, Ordering::Relaxed);
+                                                                log::info!("days_until_race = {days_until_race}");
+                                                                log::info!("TODAY (atomic) = {}", TODAY.load(Ordering::Relaxed));
+                                                            }
+                                                            None => {
+                                                                log::warn!("No day provided!");
+                                                                break
+                                                            }
+                                                        }
+                                                    }
+                                                    None => {
+                                                        log::warn!("No day provided!");
+                                                        break
+                                                    }
+                                                } 
+                                            } 
+                                            None => {
+                                                log::warn!("No day provided!");
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Err(e) => {
                             log::warn!("write error: {:?}", e);
@@ -346,4 +382,13 @@ async fn serve_webpage(stack: embassy_net::Stack<'static>) {
             }
         }
     }
+}
+
+pub const fn days_from_civil(mut y: i64, m: u32, d: u32) -> i64 {
+    y -= (m <= 2) as i64;
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64; // [0, 399]
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy as u64; // [0, 146096]
+    era * 146_097 + (doe as i64) - 719_468
 }
