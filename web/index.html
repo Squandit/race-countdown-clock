@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Race Countdown</title>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+        <link href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;700&display=swap" rel="stylesheet" />
+    </head>
+    <body>
+        <a class="hidden_button" href="/log"> </a>
+        <div class="bg">
+            <div class="main">
+                <section class="count">
+                    <div class="days">{DAYS}</div>
+                    <p class="label">days until {RACE}</p>
+                </section>
+                <form action="/set" class="form">
+                    <div class="form">
+                        <input name="date" class="input" placeholder="DD-MM-YYYY" required type="text" maxlength="10"/>
+                        <span class="input-border"></span>
+                    </div>
+                    <button><span>Save</span></button>
+                </form>
+            </div>
+        </div>
+    </body>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+        }
+
+        :root {
+            --bg: #14161c; /* page background */
+            --card: #1d2029; /* card, slightly lighter than bg */
+            --line: #2b2f3b; /* borders */
+            --text: #eef0f5; /* main text */
+            --muted: #8b91a1; /* secondary text */
+            --accent: #f26b21; /* the one bright colour */
+        }
+
+        .days {
+            color: var(--accent);
+            font-family: "Fira Sans", sans-serif;
+            font-weight: 700;
+            font-style: normal;
+            font-size: 40px;
+            max-width: 7vw;
+            margin-right: 2vw;
+        }
+
+        .label {
+            color: var(--text);
+            font-family: "Fira Sans", sans-serif;
+            font-weight: 400;
+            font-style: normal;
+            max-width: 7vw;
+            overflow-wrap: break-word;
+            hyphens: auto;
+        }
+
+        .form {
+            color: var(--text);
+            font-family: "Fira Sans", sans-serif;
+            font-weight: 400;
+            font-style: normal;
+        }
+
+        .main {
+            background-color: var(--card);
+            height: fit-content;
+            width: fit-content;
+            border-radius: 20px;
+            border-width: 2px;
+            border-color: var(--line);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 25vh;
+            padding: 30px;
+        }
+
+        .bg {
+            background-color: var(--bg);
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .save {
+            color: var(--card);
+            background-color: var(--accent);
+            border-color: var(--muted);
+            border-width: 1px;
+            border-radius: 5px;
+        }
+
+        .form {
+            margin: 10px;
+        }
+
+        /* From Uiverse.io by BHARGAVPATEL1244 */
+        button {
+            outline: none;
+            cursor: pointer;
+            border: none;
+            padding: 0.45rem 1rem;
+            margin: 0;
+            font-family: "Fira Sans", sans-serif;
+            font-size: inherit;
+            position: relative;
+            display: inline-block;
+            letter-spacing: 0.05rem;
+            font-weight: 700;
+            font-size: 12px;
+            border-radius: 100px;
+            overflow: hidden;
+            background: var(--accent);
+            color: ghostwhite;
+            margin: 10px;
+            margin-left: 10vw;
+        }
+
+        button span {
+            position: relative;
+            z-index: 10;
+            transition: color 0.4s;
+        }
+
+        button:hover span {
+            color: black;
+        }
+
+        button::before,
+        button::after {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 0;
+        }
+
+        button::before {
+            content: "";
+            background: #000;
+            width: 140%;
+            left: -20%;
+            top: -2px;
+            height: calc(100% + 4px);
+            transform: skew(30deg);
+            transition: transform 0.4s cubic-bezier(0.3, 1, 0.8, 1);
+        }
+
+        button:hover::before {
+            transform: translate3d(100%, 0, 0);
+        }
+
+        /* From Uiverse.io by satyamchaudharydev */
+        .form {
+            --width-of-input: 200px;
+            --border-height: 1px;
+            --border-before-color: rgba(221, 221, 221, 0.39);
+            --border-after-color: var(--accent);
+            --input-hovered-color: var(--line);
+            position: relative;
+            width: var(--width-of-input);
+        }
+        /* styling of Input */
+        .input {
+            color: #fff;
+            font-size: 0.9rem;
+            background-color: transparent;
+            width: 100%;
+            box-sizing: border-box;
+            padding-inline: 0.5em;
+            padding-block: 0.7em;
+            border: none;
+            border-bottom: var(--border-height) solid var(--border-before-color);
+        }
+        /* styling of animated border */
+        .input-border {
+            position: absolute;
+            background: var(--border-after-color);
+            width: 0%;
+            height: 2px;
+            bottom: 0;
+            left: 0;
+            transition: 0.3s;
+        }
+        /* Hover on Input */
+        input:hover {
+            background: var(--input-hovered-color);
+        }
+
+        input:focus {
+            outline: none;
+        }
+        input:focus ~ .input-border {
+            width: 100%;
+        }
+
+        .hidden_button {
+            width: 100vw;
+            height: 20px;
+            background-color: var(--bg);
+        }
+    </style>
+    <script>
+        const input = document.querySelector('.input')
+        input.addEventListener('input', (e) => {
+            if (e.inputType.startsWith('delete')) return;
+            if (input.value.length == 2 || input.value.length == 5) {
+                let text = input.value;
+                text += "-";
+                input.value = text;
+            };
+        });;
+    </script>
+</html>
+

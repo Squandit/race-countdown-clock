@@ -1,0 +1,32 @@
+[package]
+edition = "2024"
+name = "dad-xmas-2026"
+version = "0.1.0"
+publish = false
+
+# Embassy is used straight from your local clone at ~/Projects/embassy,
+# the same code the examples folder was using.
+[dependencies]
+embassy-executor = { version = "0.10.0", path = "../embassy/embassy-executor", features = ["defmt"] }
+embassy-time = { version = "0.5.2", path = "../embassy/embassy-time", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-rp = { version = "0.10.0", path = "../embassy/embassy-rp", features = ["defmt", "unstable-pac", "time-driver", "critical-section-impl", "binary-info", "executor-thread", "executor-interrupt", "rp235xa"] }
+embassy-net = { version = "0.9.1", path = "../embassy/embassy-net", features = ["dhcpv4", "hostname", "defmt", "tcp", "tcp-listener", "udp", "medium-ethernet", "dns"] }
+embedded-io-async = "0.7.0"
+embassy-usb-logger = { version = "0.6.0", path = "../embassy/embassy-usb-logger" }
+cyw43 = { version = "0.7.0", path = "../embassy/cyw43", features = ["defmt", "firmware-logs"] }
+cyw43-pio = { version = "0.10.0", path = "../embassy/cyw43-pio", features = ["defmt"] }
+
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+cortex-m = { version = "0.7.6" }
+cortex-m-rt = "0.7.0"
+critical-section = "1.1"
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+static_cell = "2.1"
+portable-atomic = { version = "1.5", features = ["critical-section"] }
+log = "0.4"
+sequential-storage = "8.0.2"
+
+[profile.release]
+debug = 2
+opt-level = "s"
