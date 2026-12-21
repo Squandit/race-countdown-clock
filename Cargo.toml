@@ -26,6 +26,7 @@ static_cell = "2.1"
 portable-atomic = { version = "1.5", features = ["critical-section"] }
 log = "0.4"
 sequential-storage = "8.0.2"
+itoa = "1.0.19"
 
 [profile.release]
 debug = 2

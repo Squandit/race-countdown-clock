@@ -259,6 +259,7 @@ dependencies = [
  "embassy-time",
  "embassy-usb-logger",
  "embedded-io-async",
+ "itoa",
  "log",
  "panic-probe",
  "portable-atomic",
@@ -690,6 +691,12 @@ checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
 dependencies = [
  "either",
 ]
+
+[[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "keccak"

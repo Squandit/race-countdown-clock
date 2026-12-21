@@ -4,36 +4,42 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use cyw43::{JoinOptions, aligned_bytes};
 use cyw43_pio::{PioSpi, RM2_CLOCK_DIVIDER};
 use defmt::*;
 use defmt_rtt as _;
-use embassy_executor::Spawner;
-use embassy_rp::gpio::{Level, Output};
-use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, PIO0};
-use embassy_rp::pio::{InterruptHandler, Pio};
-use embassy_rp::{bind_interrupts, dma};
-use panic_probe as _;
-use static_cell::StaticCell;
-use embassy_net::{StackStorage, StaticPool};
-use embassy_rp::clocks::RoscRng;
-use static_cell::{ConstStaticCell};
 use defmt_rtt as _;
-use embassy_rp::peripherals::USB;
-use embassy_time::{Timer, Duration, WithTimeout};
-use embassy_rp::usb::{Driver};
-use embassy_rp::{usb};
-use core::sync::atomic::{AtomicU32, Ordering};
+use embassy_executor::Spawner;
+use embassy_net::tcp::{TcpListener, TcpSocket};
 use embassy_net::udp::UdpSocket;
 use embassy_net::wire::IpAddr;
+use embassy_net::{StackStorage, StaticPool};
 use embassy_rp::adc;
+use embassy_rp::clocks::RoscRng;
+use embassy_rp::flash::{ERASE_SIZE};
 use embassy_rp::gpio::Pull;
-use embassy_net::tcp::{TcpListener, TcpSocket};
+use embassy_rp::gpio::{Level, Output};
+use embassy_rp::mode::Async;
+use embassy_rp::peripherals::USB;
+use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, DMA_CH2, PIO0};
+use embassy_rp::pio::{InterruptHandler, Pio};
+use embassy_rp::usb;
+use embassy_rp::usb::Driver;
+use embassy_rp::{bind_interrupts, dma};
+use embassy_time::{Duration, Timer, WithTimeout};
 use embedded_io_async::Write;
+use panic_probe as _;
+use static_cell::ConstStaticCell;
+use static_cell::StaticCell;
+use embassy_rp::watchdog::*;
 
-const RACE_DAY: u64 = 99999;
+static RACE_DAY: AtomicU32 = AtomicU32::new(8888);
 static DAYS: AtomicU32 = AtomicU32::new(8888);
 static TODAY: AtomicU32 = AtomicU32::new(8888);
+
+const ADDR_OFFSET: u32 = 0x200000;
+const FLASH_SIZE: usize = 4 * 1024 * 1024;
 
 mod secrets;
 use secrets::{WIFI_NETWORK, WIFI_PASSWORD};
@@ -44,23 +50,25 @@ use secrets::{WIFI_NETWORK, WIFI_PASSWORD};
 #[used]
 pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
     embassy_rp::binary_info::rp_program_name!(c"Race Countdown!"),
-    embassy_rp::binary_info::rp_program_description!(
-        c"Counts down days until a race"
-    ),
+    embassy_rp::binary_info::rp_program_description!(c"Counts down days until a race"),
     embassy_rp::binary_info::rp_cargo_version!(),
     embassy_rp::binary_info::rp_program_build_attribute!(),
 ];
 
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => InterruptHandler<PIO0>;
-    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>;
+    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>, embassy_rp::dma::InterruptHandler<DMA_CH2>;
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
     ADC_IRQ_FIFO => adc::InterruptHandler;
 });
 
 #[embassy_executor::task]
 async fn cyw43_task(
-    runner: cyw43::Runner<'static, cyw43::SpiBus<Output<'static>, PioSpi<'static, PIO0, 0>>, cyw43::Cyw43439>,
+    runner: cyw43::Runner<
+        'static,
+        cyw43::SpiBus<Output<'static>, PioSpi<'static, PIO0, 0>>,
+        cyw43::Cyw43439,
+    >,
 ) -> ! {
     runner.run().await
 }
@@ -75,7 +83,10 @@ async fn net_task(mut runner: embassy_net::Runner<'static>) -> ! {
     runner.run().await
 }
 
-#[embassy_executor::main(executor = "embassy_rp::executor::Executor", entry = "cortex_m_rt::entry")]
+#[embassy_executor::main(
+    executor = "embassy_rp::executor::Executor",
+    entry = "cortex_m_rt::entry"
+)]
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     let fw = aligned_bytes!("../../embassy/cyw43-firmware/43439A0.bin");
@@ -119,7 +130,8 @@ async fn main(spawner: Spawner) {
     // cyw43 receives each frame with its bus headers straight into these buffers.
     static POOL: ConstStaticCell<StaticPool<{ cyw43::RX_BUF_SIZE }, 16, { cyw43::RX_BUF_ALIGN }>> =
         ConstStaticCell::new(StaticPool::new());
-    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
+    let (stack, runner) =
+        embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
 
     // Add the network interface to the stack.
     static DEVICE: StaticCell<cyw43::NetDriver<'static>> = StaticCell::new();
@@ -132,7 +144,7 @@ async fn main(spawner: Spawner) {
         .join(WIFI_NETWORK, JoinOptions::new(WIFI_PASSWORD.as_bytes()))
         .await
     {
-        log::info!("join failed: {:?}", err);
+        log::info!("\njoin failed: {:?}", err);
     }
     let segs: [Output<'static>; 7] = [
         Output::new(p.PIN_13, Level::Low), // a  top
@@ -148,24 +160,38 @@ async fn main(spawner: Spawner) {
         Output::new(p.PIN_2, Level::High), // digit 2
         Output::new(p.PIN_3, Level::High), // digit 3
         Output::new(p.PIN_1, Level::High), //digit 4
-        ];
+    ];
     let adc = adc::Adc::new(p.ADC, Irqs, adc::Config::default());
     let pot = adc::Channel::new_pin(p.PIN_26, Pull::None);
-    spawner.spawn(unwrap!(multiplex(segs, digits, adc, pot)));
     let leds: [Output<'static>; 3] = [
         Output::new(p.PIN_16, Level::Low), // red
         Output::new(p.PIN_17, Level::Low), // orange
         Output::new(p.PIN_18, Level::Low), // green
     ];
-    log::info!("waiting for link...");
+    spawner.spawn(unwrap!(multiplex(segs, digits, adc, pot)));
+    log::info!("\nwaiting for link...");
     iface.wait_link_up().await;
-    log::info!("waiting for DHCP...");
+    log::info!("\nwaiting for DHCP...");
     iface.wait_config_up().await;
-    log::info!("Network is running!");
-    let ip = iface.ip_addrs();
-    log::info!("ip: {:?}", ip);
+    log::info!("\nNetwork is running!");
+    // let ip = iface.ip_addrs();
+    // log::info!("ip: {:?}", ip);
+
+    let mut buf = [0u32; 1];
+    let mut flash = embassy_rp::flash::Flash::<Async, FLASH_SIZE>::new(p.FLASH, p.DMA_CH2, Irqs);
+    defmt::unwrap!(flash.background_read(ADDR_OFFSET, &mut buf)).await;
+    let day = buf[0];
+    RACE_DAY.store(day, Ordering::Relaxed);
+    log::info!("\nday read = {day}");
     spawner.spawn(unwrap!(time(stack, leds)));
-    spawner.spawn(unwrap!(serve_webpage(stack)));
+    spawner.spawn(unwrap!(serve_webpage(stack, flash)));
+    let mut watchdog = Watchdog::new(p.WATCHDOG);
+    watchdog.start(Duration::from_secs(5));
+
+    loop {
+        watchdog.feed(Duration::from_secs(5));
+        Timer::after(Duration::from_secs(2)).await;
+    }
 }
 
 const DIGIT_SEGMENTS: [u8; 10] = [
@@ -182,7 +208,12 @@ const DIGIT_SEGMENTS: [u8; 10] = [
 ];
 
 #[embassy_executor::task]
-async fn multiplex(mut segs: [Output<'static>; 7], mut digits: [Output<'static>; 4], mut adc: adc::Adc<'static, embassy_rp::mode::Async>, mut pot: adc::Channel<'static>) {
+async fn multiplex(
+    mut segs: [Output<'static>; 7],
+    mut digits: [Output<'static>; 4],
+    mut adc: adc::Adc<'static, embassy_rp::mode::Async>,
+    mut pot: adc::Channel<'static>,
+) {
     loop {
         // split into respective digits
         let mut val: u32 = DAYS.load(Ordering::Relaxed);
@@ -230,53 +261,60 @@ async fn time(stack: embassy_net::Stack<'static>, mut leds: [Output<'static>; 3]
         let mut request = [0u8; 48];
         request[0] = 0x1B;
         let server = (IpAddr::v4(216, 239, 35, 0), 123u16);
-        socket.send_slice(&request, server).await.expect("Error sending slice!");
-        let result = socket.recv().with_timeout(Duration::from_secs(10)).await;
-        match result {
-            Ok(Ok((reply, _meta))) => {
-                let secs = u32::from_be_bytes([reply[40], reply[41], reply[42], reply[43]]);
-                let unix = secs as u64 - 2_208_988_800;
-                log::info!("raw: {:x} {:x} {:x} {:x}", reply[40], reply[41], reply[42], reply[43]);
-                log::info!("unix: {}", unix);
-                // data processing (yay my favourite)
-                let local_secs = unix + 28800;
-                let days = local_secs / 86400;
-                TODAY.store(days as u32, Ordering::Relaxed);
-                log::info!("{days}");
-                let days_until_race = RACE_DAY.saturating_sub(days);
-                log::info!("{days_until_race}");
-                DAYS.store(days_until_race as u32, Ordering::Relaxed);
-                let secs_into_day = local_secs % 86_400;
-                let secs_until_midnight = 86_400 - secs_into_day;
-                if days_until_race < 14 {
-                    leds[0].set_high();
-                    leds[1].set_low();
-                    leds[2].set_low();
-                } else if days_until_race < 30 {
-                    leds[1].set_high();
-                    leds[2].set_low();
-                    leds[0].set_low();
-                } else {
-                    leds[2].set_high();
-                    leds[1].set_low();
-                    leds[0].set_low();
+        match socket.send_slice(&request, server).await {
+            Ok(_) => {
+                let result = socket.recv().with_timeout(Duration::from_secs(10)).await;
+                match result {
+                    Ok(Ok((reply, _meta))) => {
+                        let secs = u32::from_be_bytes([reply[40], reply[41], reply[42], reply[43]]);
+                        let unix = secs as u64 - 2_208_988_800;
+                        // data processing (yay my favourite)
+                        let local_secs = unix + 28800;
+                        let days = local_secs / 86400;
+                        TODAY.store(days as u32, Ordering::Relaxed);
+                        let race_day = RACE_DAY.load(Ordering::Relaxed);
+                        let days_until_race = race_day.saturating_sub(days as u32);
+                        DAYS.store(days_until_race as u32, Ordering::Relaxed);
+                        let secs_into_day = local_secs % 86_400;
+                        let secs_until_midnight = 86_400 - secs_into_day;
+                        if days_until_race < 14 {
+                            leds[0].set_high();
+                            leds[1].set_low();
+                            leds[2].set_low();
+                        } else if days_until_race < 30 {
+                            leds[1].set_high();
+                            leds[2].set_low();
+                            leds[0].set_low();
+                        } else {
+                            leds[2].set_high();
+                            leds[1].set_low();
+                            leds[0].set_low();
+                        }
+                        Timer::after_secs(secs_until_midnight).await;
+                    }
+                    Ok(Err(e)) => {
+                        log::info!("receive error: {:?}", e);
+                        Timer::after_secs(5).await;
+                    }
+                    Err(_) => {
+                        log::info!("Time request timed out!");
+                        Timer::after_secs(5).await;
+                    }
                 }
-                Timer::after_secs(secs_until_midnight).await;
             }
-            Ok(Err(e)) => {
-                log::info!("receive error: {:?}", e);
-                Timer::after_secs(5).await;
-            }
-            Err(_) => {
-                log::info!("Time request timed out!");
-                Timer::after_secs(5).await;
+            Err(e) => {
+                log::warn!("Failed to send UdpSocket! {:?}", e);
+                Timer::after_secs(5).await
             }
         }
     }
 }
 
 #[embassy_executor::task]
-async fn serve_webpage(stack: embassy_net::Stack<'static>) {
+async fn serve_webpage(
+    stack: embassy_net::Stack<'static>,
+    mut flash: embassy_rp::flash::Flash<'static, Async, FLASH_SIZE>,
+) {
     let mut rx_buffer = [0; 4096];
     let mut tx_buffer = [0; 4096];
     let mut buf = [0; 4096];
@@ -304,52 +342,94 @@ async fn serve_webpage(stack: embassy_net::Stack<'static>) {
                     log::warn!("read EOF");
                     break;
                 }
-                Ok(n) => {
-                    match str::from_utf8(&buf[..n]) {
-                        Ok(s) => {
-                            log::info!("\n{s}\n");
-                            if let Some((_, after_start)) = s.split_once("date=") {
-                                if let Some((middle, _)) = after_start.split_once("\n") {
-                                    if let Some((split, _)) = middle.split_once(" HTTP/1.1") {
-                                        log::info!("{}", split);
-                                        let mut iterator = split.split("-");
-                                        match iterator.next() {
-                                            Some(day) => {
-                                                match iterator.next() {
-                                                    Some(month) => {
-                                                        match iterator.next() {
-                                                            Some(year) => {
-                                                                let days_until = days_from_civil(year.parse::<i64>().unwrap(), month.parse().unwrap(), day.parse().unwrap());
-                                                                log::info!("days_until = {days_until}");
-                                                                let days_until_race = days_until - TODAY.load(Ordering::Relaxed) as i64;
-                                                                DAYS.store(days_until_race as u32, Ordering::Relaxed);
-                                                                log::info!("days_until_race = {days_until_race}");
-                                                                log::info!("TODAY (atomic) = {}", TODAY.load(Ordering::Relaxed));
-                                                            }
-                                                            None => {
-                                                                log::warn!("No day provided!");
-                                                                break
-                                                            }
-                                                        }
+                Ok(n) => match str::from_utf8(&buf[..n]) {
+                    Ok(s) => {
+                        log::info!("\n{s}\n");
+                        if let Some((_, after_start)) = s.split_once("date=") {
+                            if let Some((middle, _)) = after_start.split_once("\n") {
+                                if let Some((split, _)) = middle.split_once(" HTTP/1.1") {
+                                    log::info!("{}", split);
+                                    let mut iterator = split.split("-");
+                                    match iterator.next() {
+                                        Some(day) => match iterator.next() {
+                                            Some(month) => match iterator.next() {
+                                                Some(year) => {
+                                                    let race_day = days_from_civil(
+                                                        year.parse::<i64>().unwrap(),
+                                                        month.parse().unwrap(),
+                                                        day.parse().unwrap(),
+                                                    );
+                                                    log::info!("days_until = {race_day}");
+                                                    let days_until_race = race_day
+                                                        - TODAY.load(Ordering::Relaxed) as i64;
+                                                    if days_until_race < 0 {
+                                                        let days_until_race = 0;
+                                                        DAYS.store(
+                                                            days_until_race as u32,
+                                                            Ordering::Relaxed,
+                                                        );
+                                                        log::info!(
+                                                            "days_until_race = {days_until_race}"
+                                                        );
+                                                        log::info!(
+                                                            "TODAY (atomic) = {}",
+                                                            TODAY.load(Ordering::Relaxed)
+                                                        );
+                                                        let race_day = race_day as u32;
+                                                        defmt::unwrap!(flash.blocking_erase(
+                                                            ADDR_OFFSET,
+                                                            ADDR_OFFSET + ERASE_SIZE as u32
+                                                        ));
+                                                        defmt::unwrap!(flash.blocking_write(
+                                                            ADDR_OFFSET,
+                                                            &race_day.to_le_bytes()
+                                                        ));
+                                                        RACE_DAY.store(race_day, Ordering::Relaxed);
+                                                    } else {
+                                                        DAYS.store(
+                                                            days_until_race as u32,
+                                                            Ordering::Relaxed,
+                                                        );
+                                                        log::info!(
+                                                            "days_until_race = {days_until_race}"
+                                                        );
+                                                        log::info!(
+                                                            "TODAY (atomic) = {}",
+                                                            TODAY.load(Ordering::Relaxed)
+                                                        );
+                                                        let race_day = race_day as u32;
+                                                        defmt::unwrap!(flash.blocking_erase(
+                                                            ADDR_OFFSET,
+                                                            ADDR_OFFSET + ERASE_SIZE as u32
+                                                        ));
+                                                        defmt::unwrap!(flash.blocking_write(
+                                                            ADDR_OFFSET,
+                                                            &race_day.to_le_bytes()
+                                                        ));
+                                                        RACE_DAY.store(race_day, Ordering::Relaxed);
                                                     }
-                                                    None => {
-                                                        log::warn!("No day provided!");
-                                                        break
-                                                    }
-                                                } 
-                                            } 
+                                                }
+                                                None => {
+                                                    log::warn!("No day provided!");
+                                                    break;
+                                                }
+                                            },
                                             None => {
                                                 log::warn!("No day provided!");
-                                                break
+                                                break;
                                             }
+                                        },
+                                        None => {
+                                            log::warn!("No day provided!");
+                                            break;
                                         }
                                     }
                                 }
                             }
                         }
-                        Err(e) => {
-                            log::warn!("write error: {:?}", e);
-                        }
+                    }
+                    Err(e) => {
+                        log::warn!("write error: {:?}", e);
                     }
                 },
                 Err(e) => {
@@ -357,26 +437,57 @@ async fn serve_webpage(stack: embassy_net::Stack<'static>) {
                     break;
                 }
             };
-            let header_buffer = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6483\r\n\r\n";
-            let html_file = include_bytes!("../web/index.html");
-            match socket.write_all(header_buffer).await {
-                Ok(()) => {}
-                Err(e) => {
-                    log::warn!("write error: {:?}", e);
-                    break;
+            let header_buffer =
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
+            let html_file = include_str!("../web/index.html");
+            let html_pre_days = html_file.split_once("{DAYS}");
+            match html_pre_days {
+                Some(_) => {
+                    let mut html_days = DAYS.load(Ordering::Relaxed);
+                    if html_days > 9999 {
+                        html_days = 0;
+                    }
+                    let html_chunk_a = html_pre_days.map(|t| t.0).unwrap_or("error").as_bytes();
+                    let mut itoa_buffer = itoa::Buffer::new();
+                    let html_chunk_b = itoa_buffer.format(html_days as u32).as_bytes();
+                    let html_chunk_c = html_pre_days.map(|t| t.1).unwrap_or("error").as_bytes();
+                    match socket.write_all(header_buffer).await {
+                        Ok(()) => {}
+                        Err(e) => {
+                            log::warn!("write error: {:?}", e);
+                            break;
+                        }
+                    }
+                    match socket.write_all(html_chunk_a).await {
+                        Ok(()) => {}
+                        Err(e) => {
+                            log::warn!("write error: {:?}", e);
+                            break;
+                        }
+                    }
+                    match socket.write_all(html_chunk_b).await {
+                        Ok(()) => {}
+                        Err(e) => {
+                            log::warn!("write error: {:?}", e);
+                            break;
+                        }
+                    }
+                    match socket.write_all(html_chunk_c).await {
+                        Ok(()) => {}
+                        Err(e) => {
+                            log::warn!("write error: {:?}", e);
+                            break;
+                        }
+                    }
+                    match socket.flush().await {
+                        Ok(()) => socket.close(),
+                        Err(e) => {
+                            log::warn!("write error: {:?}", e);
+                            break;
+                        }
+                    }
                 }
-            }
-            match socket.write_all(html_file).await {
-                Ok(()) => {}
-                Err(e) => {
-                    log::warn!("write error: {:?}", e);
-                    break;
-                }
-            }
-            match socket.flush().await {
-                Ok(()) => {socket.close()}
-                Err(e) => {
-                    log::warn!("write error: {:?}", e);
+                None => {
                     break;
                 }
             }
